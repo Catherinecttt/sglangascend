@@ -93,6 +93,13 @@ class GroupedGemmaRMSNorm(nn.Module):
         return (x_norm * (1.0 + self.weight.float())).to(input_dtype)
 
 
+def _load_bf16_hc_up(param, loaded_weight):
+    """Keep checkpoint BF16 rounding when loading the FP32 projection weight."""
+    from sglang.srt.model_loader.weight_utils import default_weight_loader
+
+    default_weight_loader(param, loaded_weight.to(torch.bfloat16))
+
+
 class GatedResidual(nn.Module):
     def __init__(
         self,
@@ -129,12 +136,16 @@ class GatedResidual(nn.Module):
                 bias=False,
                 dtype=config.params_dtype,
             )
+            # The NPU up projection consumes FP32 weights on every forward.
+            resident_up = _is_npu and config.params_dtype == torch.bfloat16
             self.input_mix_weight_up = nn.Linear(
                 self.config.hc_lowrank,
                 self.hc_count * self.hidden_size,
                 bias=False,
-                dtype=config.params_dtype,
+                dtype=torch.float32 if resident_up else config.params_dtype,
             )
+            if resident_up:
+                self.input_mix_weight_up.weight.weight_loader = _load_bf16_hc_up
             lowrank = self.config.hc_lowrank
             self._jit_mix_ok = (
                 not _is_npu
