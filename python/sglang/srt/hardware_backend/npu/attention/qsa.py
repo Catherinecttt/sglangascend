@@ -10,7 +10,7 @@ from itertools import accumulate, groupby
 import torch
 from sgl_kernel_npu.operators import attention
 from sgl_kernel_npu.operators.indexer import lightning_indexer_v2
-from sgl_kernel_npu.operators.norm import qsa_rmsnorm_mrope
+from sgl_kernel_npu.operators.norm import can_use_qsa_rmsnorm_mrope, qsa_rmsnorm_mrope
 
 from sglang.srt.hardware_backend.npu.utils import is_npu_arch35
 from sglang.srt.layers.attention.qsa.metadata import compressed_decode_view
@@ -31,12 +31,13 @@ def _qsa_ops():
 def norm_rope(tensor, positions, norm, rotary):
     """Normalize and rotate indexer Q or K in one call, or return None to fall back."""
     if not (
+        # The fused rotation uses NeoX pairs and interleaves axes for image positions.
         rotary.is_neox_style
-        and tensor.dtype == norm.weight.dtype == torch.bfloat16
-        and rotary.rotary_dim > 0
-        and not (rotary.rotary_dim & (rotary.rotary_dim - 1))
         and (positions.ndim == 1 or getattr(rotary, "mrope_interleaved", False))
         and not getattr(rotary, "mrope_interleaved_glm", False)
+        and can_use_qsa_rmsnorm_mrope(
+            tensor.dtype, norm.weight.dtype, rotary.rotary_dim
+        )
     ):
         return None
     cache = rotary.cos_sin_cache
