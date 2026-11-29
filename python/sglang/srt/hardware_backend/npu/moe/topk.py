@@ -30,7 +30,7 @@ def fused_topk_npu(
     use_grouped_topk = topk_config.use_grouped_topk
     renormalize = topk_config.renormalize
     correction_bias = topk_config.correction_bias
-    weights_padding_applied = False
+    padded_weights_zeroed = False
 
     # sqrtsoftplus (DSV4 noaux_tc): top-k over (scores + bias); weights from
     # un-biased scores. norm_type=2 fuses softplus/sqrt/topk/gather/norm/cast.
@@ -65,8 +65,12 @@ def fused_topk_npu(
 
             if topk_config.num_shared_topk_slots == 0:
                 topk_weights = l1_norm(topk_weights, valid_rows=num_token_non_padded)
-                weights_padding_applied = num_token_non_padded is not None
+                padded_weights_zeroed = num_token_non_padded is not None
             else:
+                # FIXME: 1. For [2, 10], [:, :-1] is a non-contiguous view.
+                # l1_norm reads the second row at offset 9 instead of 10.
+                # 2. This path drops the shared expert's weight:
+                # it returns 9 weights for 10 expert IDs per token.
                 topk_weights = l1_norm(topk_weights[:, :-1])
         topk_weights = topk_weights.to(torch.float32)
 
@@ -115,7 +119,7 @@ def fused_topk_npu(
         )
 
     return _finalize_topk_npu(
-        weights_padding_applied=weights_padding_applied,
+        padded_weights_zeroed=padded_weights_zeroed,
         topk_ids=topk_ids,
         topk_weights=topk_weights,
         router_logits=router_logits,
@@ -128,7 +132,7 @@ def fused_topk_npu(
 
 def _finalize_topk_npu(
     *,
-    weights_padding_applied,
+    padded_weights_zeroed,
     topk_ids,
     topk_weights,
     router_logits,
@@ -152,7 +156,7 @@ def _finalize_topk_npu(
             layer_id=layer_id,
         )
         # Simulation overwrote the weights, including the padding rows.
-        weights_padding_applied = False
+        padded_weights_zeroed = False
     routed_ids = topk_ids[:, :-num_shared] if num_shared else topk_ids
     capture_routed_experts_if_allowed(topk_config, layer_id, routed_ids)
     routed_ids = topk_ids_logical_to_physical(routed_ids, expert_location_dispatch_info)
@@ -163,7 +167,7 @@ def _finalize_topk_npu(
     )
     # NPU dispatch retains valid IDs; duplicating a padded row's routes onto
     # expert zero can exceed per-expert capacity in fused dispatch backends.
-    if not weights_padding_applied:
+    if not padded_weights_zeroed:
         _zero_topk_weights_padded_region(topk_weights, num_token_non_padded)
     recorder_ids = routed_ids
     if num_token_non_padded is not None:

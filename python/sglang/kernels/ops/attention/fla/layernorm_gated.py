@@ -426,34 +426,20 @@ def rms_norm_gated(
         bias = bias.contiguous()
     if _is_npu:
         assert activation in ("swish", "sigmoid")
+        # TODO: Drop this check and its marker once SGLang requires a kernel version
+        # with sigmoid gating.
+        if (
+            activation == "sigmoid"
+            # Both sigmoid and swish act on z. Without z, the old kernel
+            # just normalizes x.
+            and z is not None
+            and not getattr(_layer_norm_fwd, "supports_sigmoid_gate", False)
+        ):
+            raise RuntimeError(
+                "Install a version of sgl-kernel-npu that supports sigmoid gating."
+            )
         if z is not None:
             z = z.reshape_as(x)
-        # Older NPU wheels apply SiLU even when asked for sigmoid.
-        if activation == "sigmoid" and not getattr(
-            _layer_norm_fwd, "supports_sigmoid_gate", False
-        ):
-            gate = None
-            if z is not None:
-                gate = torch.sigmoid(z.float())
-
-            norm_input = x
-            if gate is not None and not norm_before_gate:
-                norm_input = (x.float() * gate).to(x.dtype)
-
-            y, _, _ = _layer_norm_fwd(
-                norm_input,
-                weight,
-                bias,
-                eps,
-                z=None,
-                group_size=group_size,
-                norm_before_gate=norm_before_gate,
-                is_rms_norm=is_rms_norm,
-            )
-            if gate is not None and norm_before_gate:
-                y = (y.float() * gate).to(x.dtype)
-
-            return y.reshape(x_shape_og)
     y, mean, rstd = _layer_norm_fwd(
         x,
         weight,

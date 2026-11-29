@@ -58,11 +58,15 @@ class GroupedGemmaRMSNorm(nn.Module):
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         if _is_npu:
-            from sgl_kernel_npu.operators.norm import grouped_gemma_rmsnorm
-
-            return grouped_gemma_rmsnorm(
-                x, self.weight, self.group_size, self.variance_epsilon
+            from sgl_kernel_npu.operators.norm import (
+                can_use_grouped_gemma_rmsnorm,
+                grouped_gemma_rmsnorm,
             )
+
+            if can_use_grouped_gemma_rmsnorm(x, self.weight, self.group_size):
+                return grouped_gemma_rmsnorm(
+                    x, self.weight, self.group_size, self.variance_epsilon
+                )
         if (
             self._jit_group_size is not None
             and x.is_cuda
@@ -136,7 +140,8 @@ class GatedResidual(nn.Module):
                 bias=False,
                 dtype=config.params_dtype,
             )
-            # The NPU up projection consumes FP32 weights on every forward.
+            # NPU HC mix uses an FP32 up weight. Store it in FP32 at load time
+            # so each decode step can reuse it without converting the whole matrix.
             resident_up = _is_npu and config.params_dtype == torch.bfloat16
             self.input_mix_weight_up = nn.Linear(
                 self.config.hc_lowrank,
