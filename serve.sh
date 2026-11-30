@@ -13,20 +13,23 @@ unset https_proxy http_proxy all_proxy
 unset HTTPS_PROXY HTTP_PROXY ALL_PROXY
 unset ASCEND_LAUNCH_BLOCKING
 
-source /usr/local/Ascend/cann-9.1.0/set_env.sh || exit 1
-source /usr/local/Ascend/nnal/atb/9.1.0/atb/set_env.sh || exit 1
+source /usr/local/Ascend/cann-9.2.0/set_env.sh || exit 1
+source /usr/local/Ascend/nnal/atb/9.2.0/atb/set_env.sh || exit 1
 
 export PYTORCH_NPU_ALLOC_CONF=expandable_segments:True
 export STREAMS_PER_DEVICE=32
 export HCCL_SOCKET_IFNAME=lo
 export GLOO_SOCKET_IFNAME=lo
 export HCCL_BUFFSIZE=1000
-export HCCL_OP_EXPANSION_MODE=AIV
+export HCCL_OP_EXPANSION_MODE=CCU_SCHED
+#unset HCCL_OP_EXPANSION_MODE
 export ASCEND_USE_FIA=1
 
-export PYTHONPATH="/home/chentong/flashnext-test/kernel-test.eMi0zb/python:/home/chentong/flashnext-test/sglang-main/python${PYTHONPATH:+:$PYTHONPATH}"
+#export PYTHONPATH="/home/chentong/flashnext-test/kernel-test.eMi0zb/python:/home/chentong/flashnext-test/sglang-main/python${PYTHONPATH:+:$PYTHONPATH}"
+SERVE_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+export PYTHONPATH="$SERVE_DIR/python${PYTHONPATH:+:$PYTHONPATH}"
 
-MODEL_PATH="/mnt/paas/weights/Qwen3.8-Flash-Next"
+MODEL_PATH="/mnt/share/Qwen3.8-Flash-Next"
 
 LOG_DIR="logs_serve"
 mkdir -p -- "${LOG_DIR}" || exit 1

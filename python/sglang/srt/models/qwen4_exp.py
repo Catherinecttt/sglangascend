@@ -1359,7 +1359,6 @@ class Qwen4ExpPLELayer(nn.Module):
         if (
             _is_npu
             and (batch.mode.is_target_verify() or batch.mode.is_decode())
-            and not is_npu_arch35()
         ):
             conv_output = ple_short_conv(
                 conv_input,
