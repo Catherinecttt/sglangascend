@@ -450,29 +450,18 @@ class AscendOpsDispatcher(BaseDispatcher):
                 hidden_states.new_zeros((padded_bs, hidden_states.shape[1])),
                 topk_ids.new_zeros((padded_bs, topk_ids.shape[1])),
                 topk_weights.new_zeros((padded_bs, topk_weights.shape[1])),
-                torch.zeros(padded_bs, dtype=torch.bool, device=hidden_states.device),
-                0,
+                # Keep the true half followed by the false half for all graph sizes.
+                torch.arange(2 * padded_bs, device=hidden_states.device) < padded_bs,
             )
-        padded_x, padded_ids, padded_weights, mask, filled = bufs
+            self._pad_buffers[key] = bufs
+        padded_x, padded_ids, padded_weights, mask_table = bufs
 
+        # MC2 dispatch and combine use the mask to skip the unused rows.
         padded_x[:num_tokens] = hidden_states
         padded_ids[:num_tokens] = topk_ids
         padded_weights[:num_tokens] = topk_weights
 
-        mask[:num_tokens] = True
-        if filled > num_tokens:
-            padded_x[num_tokens:filled] = 0
-            padded_ids[num_tokens:filled] = 0
-            padded_weights[num_tokens:filled] = 0
-            mask[num_tokens:filled] = False
-
-        self._pad_buffers[key] = (
-            padded_x,
-            padded_ids,
-            padded_weights,
-            mask,
-            num_tokens,
-        )
+        mask = mask_table.narrow(0, padded_bs - num_tokens, padded_bs)
         return padded_x, padded_ids, padded_weights, mask
 
     def _combine_mc2(
