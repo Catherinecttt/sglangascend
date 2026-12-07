@@ -120,6 +120,17 @@ _is_npu = is_npu()
 
 if _is_npu:
     from sgl_kernel_npu.operators.mamba import short_conv as ple_short_conv
+    from sglang.srt.hardware_backend.npu.utils import is_npu_arch22
+
+    try:
+        from sgl_kernel_npu.operators.mamba.store_verify_windows import (
+            can_use_store_verify_windows,
+            store_verify_windows,
+        )
+    except ModuleNotFoundError as exc:
+        if exc.name != "sgl_kernel_npu.operators.mamba.store_verify_windows":
+            raise
+        store_verify_windows = None
 
 # Decode/verify-sized batches only: at prefill sizes both chains are compute
 # bound and serializing them on one stream is faster than contending.
@@ -1381,7 +1392,32 @@ class Qwen4ExpPLELayer(nn.Module):
             intermediate_cache = short_conv.view.layer_intermediate_cache(
                 short_conv.view_layer_id
             )
-            if intermediate_cache is not None:
+            dst_indices_raw = batch.intermediate_state_indices
+            # Stable PP rows can share the padding slot 0. The fused store
+            # requires distinct destination rows.
+            if (
+                intermediate_cache is not None
+                and _is_npu
+                and store_verify_windows is not None
+                and dst_indices_raw is None
+                and is_npu_arch22()
+                and self.ple_embedding.enable_ple_fusion
+                and can_use_store_verify_windows(
+                    conv_input,
+                    batch.valid_tokens,
+                    intermediate_cache,
+                    batch.tokens_per_seq,
+                    None,
+                )
+            ):
+                store_verify_windows(
+                    conv_input,
+                    batch.valid_tokens,
+                    intermediate_cache,
+                    batch.tokens_per_seq,
+                    None,
+                )
+            elif intermediate_cache is not None:
                 if self.short_conv_state_len:
                     intermediate_state = (
                         conv_input.unfold(2, self.short_conv_state_len, 1)[
@@ -1410,7 +1446,6 @@ class Qwen4ExpPLELayer(nn.Module):
                 intermediate_state = intermediate_state.to(
                     dtype=intermediate_cache.dtype
                 )
-                dst_indices_raw = batch.intermediate_state_indices
                 if dst_indices_raw is None:
                     intermediate_cache[
                         : batch.lengths.shape[0], : batch.tokens_per_seq

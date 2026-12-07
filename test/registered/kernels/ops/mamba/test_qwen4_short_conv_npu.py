@@ -2,6 +2,7 @@
 
 import sys
 from types import SimpleNamespace
+from unittest.mock import Mock
 
 import pytest
 import torch
@@ -113,37 +114,60 @@ def _reference(layer, x, state, batch):
 
 
 @pytest.mark.parametrize(
-    "mode,fast,capture",
+    "mode,fast,capture,fuse_verify",
     [
         pytest.param(
-            ForwardMode.DECODE, True, True, id="qwen3.8-flash-next-decode-b2-graph"
+            ForwardMode.DECODE,
+            True,
+            True,
+            False,
+            id="qwen3.8-flash-next-decode-b2-graph",
         ),
         pytest.param(
-            ForwardMode.DECODE, False, False, id="qwen3.8-flash-next-decode-b2-padded"
+            ForwardMode.DECODE, False, False, False, id="qwen3.8-flash-next-decode-b2-padded"
         ),
         pytest.param(
             ForwardMode.TARGET_VERIFY,
             False,
             True,
+            False,
             id="qwen3.8-flash-next-verify-w4-inactive-request-graph",
         ),
         pytest.param(
-            ForwardMode.EXTEND, False, False, id="qwen3.8-flash-next-prefill-t16-t7"
+            ForwardMode.TARGET_VERIFY,
+            False,
+            True,
+            True,
+            id="qwen3.8-flash-next-verify-w4-fused-store-graph",
+        ),
+        pytest.param(
+            ForwardMode.EXTEND, False, False, False, id="qwen3.8-flash-next-prefill-t16-t7"
         ),
     ],
 )
 @torch.no_grad()
-def test_ple_short_conv(monkeypatch, mode, fast, capture):
+def test_ple_short_conv(monkeypatch, mode, fast, capture, fuse_verify):
+    if fuse_verify:
+        store = model.store_verify_windows
+        if store is None or not model.is_npu_arch22():
+            pytest.skip("requires the ARCH22 PLE verify store")
+        store = Mock(wraps=store)
+        monkeypatch.setattr(model, "store_verify_windows", store)
     layer, x, state, scratch, batch, forward_batch = _make_case(mode, fast, monkeypatch)
+    layer.ple_embedding = SimpleNamespace(enable_ple_fusion=fuse_verify)
     initial_state = state.clone()
     for _ in range(2):
         layer._short_conv(x, forward_batch, batch)
         state.copy_(initial_state)
     graph = None
     if capture:
+        if fuse_verify:
+            store.reset_mock()
         graph = torch.npu.NPUGraph()
         with torch.npu.graph(graph):
             actual = layer._short_conv(x, forward_batch, batch)
+    if fuse_verify:
+        store.assert_called_once()
 
     for step in range(2 if capture else 1):
         if step:
